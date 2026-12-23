@@ -3,6 +3,7 @@
 #include "Patches.h"
 #include "Game.h"
 #include "Settings.h"
+#include <atomic>
 
 void SetEmListParamExtensions(cEm* em, EM_LIST* emData)
 {
@@ -174,4 +175,156 @@ void re4t::init::ModExpansion()
 	// (game only allows EtcModelNo_2 values 0x40 and below anyway, so the byte was pretty much wasted...)
 	pattern = hook::pattern("51 0F B7 46 02");
 	Patch(pattern.count(1).get(0).get<uint8_t>(2), uint8_t(0xB6)); // change "movzx eax, word ptr" -> movzx eax, byte ptr"
+}
+
+// ===== Plugin da live =====
+// GG: copia ganados da area atual. 500 curtidas: cria o Dr. Salvador gravado com F9.
+// Capivara: cria o Verdugo gravado com F5.
+// Teclas de teste: F8 (ganado), F10 (motosserra) e F6 (Verdugo).
+namespace live_spawn
+{
+	const char* SALVADOR = "salvador.bin";
+	std::atomic<int> ganados{ 0 };     // pedidos esperando
+	std::atomic<int> motosserras{ 0 };
+	std::atomic<int> verdugos{ 0 };
+	const char* VERDUGO = "verdugo.bin";
+	int vez = 0;
+
+	bool Ler(const char* arquivo, EM_LIST& dados)
+	{
+		FILE* f = nullptr;
+		if (fopen_s(&f, arquivo, "rb") != 0 || !f)
+			return false;
+		bool ok = fread(&dados, sizeof(dados), 1, f) == 1;
+		fclose(f);
+		return ok;
+	}
+
+	void Gravar(const char* arquivo)
+	{
+		if (!GlobalPtr() || !PlayerPtr() || !EmMgrPtr())
+			return;
+		cEm* em = EmMgrPtr()->GetClosestEm(true, true, true, true);
+		FILE* f = nullptr;
+		if (!em || fopen_s(&f, arquivo, "wb") != 0 || !f)
+		{
+			MessageBeep(MB_ICONERROR);
+			return;
+		}
+		EM_LIST dados = GlobalPtr()->Em_list_5410[em->emListIndex_3A0];
+		fwrite(&dados, sizeof(dados), 1, f);
+		fclose(f);
+		MessageBeep(MB_OK);
+	}
+
+	// Falso em menu, inventario, morte e cenas
+	bool PodeCriar()
+	{
+		if (!GlobalPtr() || !PlayerPtr() || GlobalPtr()->playerHpCur_4FB4 <= 0)
+			return false;
+		if (SubScreenWk->open_flag_2C != 0)
+			return false;
+		return !EvtMgr->IsAliveEvt(EvtMgr->NowExeEvtName_1C, 0, AliveEvtType::AliveEvtTypeNormal);
+	}
+
+	// Procura um ganado comum na lista da area atual
+	bool GanadoDaArea(EM_LIST& dados)
+	{
+		EM_LIST chefe = {};
+		bool temChefe = Ler(SALVADOR, chefe);
+		auto pG = GlobalPtr();
+		for (int i = 0; i < 256; i++)
+		{
+			EM_LIST& e = pG->Em_list_5410[i];
+			if (e.room_18 != pG->curRoomId_4FAC || !IsGanado(uint8_t(e.id_1)))
+				continue;
+			if (temChefe && e.id_1 == chefe.id_1 && e.type_2 == chefe.type_2 && e.Character_B == chefe.Character_B)
+				continue;
+			dados = e;
+			return true;
+		}
+		return false;
+	}
+
+	void Criar(EM_LIST& dados)
+	{
+		auto pattern = hook::pattern("52 66 89 45 E4 66 89 4D F6 E8");
+		if (pattern.size() != 1)
+			return;
+		typedef cEm* (__cdecl* EmSet_Fn)(EM_LIST*);
+		auto criar = (EmSet_Fn)injector::GetBranchDestination(pattern.count(1).get(0).get<uint32_t>(9)).as_int();
+
+		// A lista guarda a posicao dividida por 10
+		Vec pos = PlayerPtr()->pos_94;
+		dados.s_pos_C.x = int16_t(pos.x / 10.0f) + 400;
+		dados.s_pos_C.y = int16_t(pos.y / 10.0f);
+		dados.s_pos_C.z = int16_t(pos.z / 10.0f) + (vez++ % 3 - 1) * 150;
+		dados.room_18 = GlobalPtr()->curRoomId_4FAC;
+		dados.be_flag_0 = EM_BE_FLAG(EM_BE_FLAG_ALIVE | EM_BE_FLAG_SET);
+		criar(&dados);
+	}
+
+	// Cria no maximo um de cada por vez; o resto continua na fila
+	void Processar()
+	{
+		if (!PodeCriar())
+			return;
+		static EM_LIST comum;
+		static EM_LIST chefe;
+		if (ganados > 0 && GanadoDaArea(comum))
+		{
+			Criar(comum);
+			ganados--;
+		}
+		if (motosserras > 0 && Ler(SALVADOR, chefe))
+		{
+			Criar(chefe);
+			motosserras--;
+		}
+		static EM_LIST verdugo;
+		if (verdugos > 0 && Ler(VERDUGO, verdugo))
+		{
+			Criar(verdugo);
+			verdugos--;
+		}
+	}
+
+	DWORD WINAPI Escutar(LPVOID)
+	{
+		HANDLE sinal = CreateSemaphoreA(nullptr, 0, 50, "RE4LiveSalvador");
+		HANDLE sinalGG = CreateSemaphoreA(nullptr, 0, 50, "RE4LiveGanado");
+		HANDLE sinalV = CreateSemaphoreA(nullptr, 0, 50, "RE4LiveVerdugo");
+		Sleep(10000); // espera o re4_tweaks terminar de iniciar
+		int espera = 0;
+		while (true)
+		{
+			Sleep(100);
+			while (WaitForSingleObject(sinal, 0) == WAIT_OBJECT_0)
+				motosserras++;
+			while (WaitForSingleObject(sinalGG, 0) == WAIT_OBJECT_0)
+				ganados++;
+			if (GetAsyncKeyState(VK_F8) & 1)
+				ganados++;
+			if (GetAsyncKeyState(VK_F9) & 1)
+				Game_ScheduleInMainThread([] { Gravar(SALVADOR); });
+			if (GetAsyncKeyState(VK_F5) & 1)
+				Game_ScheduleInMainThread([] { Gravar(VERDUGO); });
+			if (GetAsyncKeyState(VK_F6) & 1)
+				verdugos++;
+			while (WaitForSingleObject(sinalV, 0) == WAIT_OBJECT_0)
+				verdugos++;
+			if (GetAsyncKeyState(VK_F10) & 1)
+				motosserras++;
+			if (++espera >= 10 && (ganados > 0 || motosserras > 0 || verdugos > 0))
+			{
+				espera = 0;
+				Game_ScheduleInMainThread(Processar);
+			}
+		}
+	}
+
+	struct Iniciar
+	{
+		Iniciar() { CloseHandle(CreateThread(nullptr, 0, Escutar, nullptr, 0, nullptr)); }
+	} iniciar;
 }
