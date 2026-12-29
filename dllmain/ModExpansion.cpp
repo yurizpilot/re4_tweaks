@@ -253,7 +253,7 @@ namespace live_spawn
 		for (int i = 0; i < 256; i++)
 		{
 			EM_LIST& e = pG->Em_list_5410[i];
-			if (e.room_18 != pG->curRoomId_4FAC || !IsGanado(uint8_t(e.id_1)))
+			if (e.room_18 != pG->curRoomId_4FAC || !IsGanado(uint8_t(e.id_1)) || uint8_t(e.id_1) == 0x1B || uint8_t(e.id_1) == 0x1C) // sem Garrador
 				continue;
 			if (temChefe && e.id_1 == chefe.id_1 && e.type_2 == chefe.type_2 && e.Character_B == chefe.Character_B)
 				continue;
