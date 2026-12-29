@@ -469,7 +469,7 @@ void re4t::init::CommandLine()
 	Patch(titleMain_ptr, titleMain_Hook);
 
 	// cCard::dataSelect hook so we can make it load directly into the save
-	if (paramLoadSaveSlot > 0)
+	// sempre instalado: o plugin da live carrega o save 20 durante o jogo
 	{
 		pattern = hook::pattern("0F B6 46 04 8D 14 47");
 		cCard_MainLoop_tbl* cCardLoopTbl = *pattern.count(1).get(0).get<cCard_MainLoop_tbl*>(0xC);

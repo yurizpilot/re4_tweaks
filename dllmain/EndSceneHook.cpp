@@ -519,6 +519,10 @@ void EndSceneHook::EndScene_hook(LPDIRECT3DDEVICE9 pDevice)
 	// Draw trainer ESP
 	Trainer_ESP();
 
+	// Plugin da live
+	void LiveDesenharNomes();
+	LiveDesenharNomes();
+
 	// Show update dialog if needed
 	if (updt.UpdateStatus != UpdateStatus::Finished)
 	{

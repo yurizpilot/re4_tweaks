@@ -4,6 +4,11 @@
 #include "Game.h"
 #include "Settings.h"
 #include <atomic>
+#include <string>
+#include <vector>
+#include "Utils.h"
+#include "GameFlags.h"
+#include "imgui.h"
 
 void SetEmListParamExtensions(cEm* em, EM_LIST* emData)
 {
@@ -178,9 +183,10 @@ void re4t::init::ModExpansion()
 }
 
 // ===== Plugin da live =====
-// GG: copia ganados da area atual. 500 curtidas: cria o Dr. Salvador gravado com F9.
-// Capivara: cria o Verdugo gravado com F5.
-// Teclas de teste: F8 (ganado), F10 (motosserra) e F6 (Verdugo).
+extern int paramLoadSaveSlot; // CommandLine.cpp
+// Rosa: ganado com nome. 500 curtidas: Dr. Salvador. Capivara: Verdugo. Seguiu: Garrador. Galaxia: carrega o save 20.
+// Gravar (perto do inimigo): F9 motosserra, F5 Verdugo, F11 Garrador.
+// Testar: F8 ganado, F10 motosserra, F6 Verdugo, F7 Garrador. (Galaxia nao tem tecla, para nao apertar sem querer)
 namespace live_spawn
 {
 	const char* SALVADOR = "salvador.bin";
@@ -189,6 +195,17 @@ namespace live_spawn
 	std::atomic<int> verdugos{ 0 };
 	const char* VERDUGO = "verdugo.bin";
 	int vez = 0;
+	const char* GARRADOR = "garrador.bin";
+	std::atomic<int> garradores{ 0 };
+	std::atomic<bool> reiniciar{ false };
+
+	// Nomes enviados pelo programa do TikTok (memoria compartilhada)
+	struct Nomes { uint32_t escritos; char nome[64][48]; };
+	Nomes* nomes = nullptr;
+	uint32_t lidos = 0;
+
+	struct Etiqueta { cEm* em; uint32_t guid; std::string nome; };
+	std::vector<Etiqueta> etiquetas;
 
 	bool Ler(const char* arquivo, EM_LIST& dados)
 	{
@@ -246,11 +263,11 @@ namespace live_spawn
 		return false;
 	}
 
-	void Criar(EM_LIST& dados)
+	cEm* Criar(EM_LIST& dados)
 	{
 		auto pattern = hook::pattern("52 66 89 45 E4 66 89 4D F6 E8");
 		if (pattern.size() != 1)
-			return;
+			return nullptr;
 		typedef cEm* (__cdecl* EmSet_Fn)(EM_LIST*);
 		auto criar = (EmSet_Fn)injector::GetBranchDestination(pattern.count(1).get(0).get<uint32_t>(9)).as_int();
 
@@ -261,7 +278,7 @@ namespace live_spawn
 		dados.s_pos_C.z = int16_t(pos.z / 10.0f) + (vez++ % 3 - 1) * 150;
 		dados.room_18 = GlobalPtr()->curRoomId_4FAC;
 		dados.be_flag_0 = EM_BE_FLAG(EM_BE_FLAG_ALIVE | EM_BE_FLAG_SET);
-		criar(&dados);
+		return criar(&dados);
 	}
 
 	// Cria no maximo um de cada por vez; o resto continua na fila
@@ -273,7 +290,18 @@ namespace live_spawn
 		static EM_LIST chefe;
 		if (ganados > 0 && GanadoDaArea(comum))
 		{
-			Criar(comum);
+			cEm* em = Criar(comum);
+			if (em && em->IsValid())
+			{
+				std::string nome;
+				if (nomes && lidos != nomes->escritos)
+				{
+					const char* n = nomes->nome[lidos++ % 64];
+					nome.assign(n, strnlen(n, 48));
+				}
+				if (!nome.empty())
+					etiquetas.push_back({ em, em->guid_F8, nome });
+			}
 			ganados--;
 		}
 		if (motosserras > 0 && Ler(SALVADOR, chefe))
@@ -287,6 +315,57 @@ namespace live_spawn
 			Criar(verdugo);
 			verdugos--;
 		}
+		static EM_LIST garrador;
+		if (garradores > 0 && Ler(GARRADOR, garrador))
+		{
+			Criar(garrador);
+			garradores--;
+		}
+	}
+
+	// Volta ao titulo e carrega o save 20 (feito no comeco do jogo): reseta armas, itens e progresso
+	const int SAVE_DO_INICIO = 20;
+	void Reiniciar()
+	{
+		if (!reiniciar || !PodeCriar())
+			return;
+		reiniciar = false;
+		etiquetas.clear();
+		ganados = 0;
+		motosserras = 0;
+		verdugos = 0;
+		garradores = 0;
+		paramLoadSaveSlot = SAVE_DO_INICIO;
+		FlagSet(GlobalPtr()->Flags_SYSTEM_0_54, uint32_t(Flags_SYSTEM::SYS_SOFT_RESET), true);
+	}
+
+	void Desenhar()
+	{
+		if (!PodeCriar())
+			return;
+		auto pG = GlobalPtr();
+		ImVec2 tela = ImGui::GetIO().DisplaySize;
+		for (size_t i = 0; i < etiquetas.size();)
+		{
+			Etiqueta& e = etiquetas[i];
+			if (!e.em->IsValid() || e.em->guid_F8 != e.guid || e.em->hp_324 <= 0)
+			{
+				etiquetas.erase(etiquetas.begin() + i);
+				continue;
+			}
+			Vec pos = e.em->pos_94;
+			pos.y += 2000.0f; // acima da cabeca
+			Vec p;
+			if (WorldToScreen(pos, p, pG->Camera_74.v_mat_30, pG->Camera_74.CamPoint_A4.Fovy_1C, tela.x, tela.y))
+			{
+				ImVec2 t = ImGui::CalcTextSize(e.nome.c_str());
+				ImVec2 onde(p.x - t.x / 2, p.y);
+				auto lista = ImGui::GetBackgroundDrawList();
+				lista->AddRectFilled(ImVec2(onde.x - 6, onde.y - 3), ImVec2(onde.x + t.x + 6, onde.y + t.y + 3), IM_COL32(0, 0, 0, 170), 4.0f);
+				lista->AddText(onde, IM_COL32(255, 220, 80, 255), e.nome.c_str());
+			}
+			i++;
+		}
 	}
 
 	DWORD WINAPI Escutar(LPVOID)
@@ -294,6 +373,13 @@ namespace live_spawn
 		HANDLE sinal = CreateSemaphoreA(nullptr, 0, 50, "RE4LiveSalvador");
 		HANDLE sinalGG = CreateSemaphoreA(nullptr, 0, 50, "RE4LiveGanado");
 		HANDLE sinalV = CreateSemaphoreA(nullptr, 0, 50, "RE4LiveVerdugo");
+		HANDLE sinalGa = CreateSemaphoreA(nullptr, 0, 50, "RE4LiveGarrador");
+		HANDLE sinalR = CreateSemaphoreA(nullptr, 0, 1, "RE4LiveReiniciar");
+		HANDLE mapa = CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(Nomes), "RE4LiveNomes");
+		if (mapa)
+			nomes = (Nomes*)MapViewOfFile(mapa, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(Nomes));
+		if (nomes)
+			lidos = nomes->escritos;
 		Sleep(10000); // espera o re4_tweaks terminar de iniciar
 		int espera = 0;
 		while (true)
@@ -313,12 +399,20 @@ namespace live_spawn
 				verdugos++;
 			while (WaitForSingleObject(sinalV, 0) == WAIT_OBJECT_0)
 				verdugos++;
+			while (WaitForSingleObject(sinalGa, 0) == WAIT_OBJECT_0)
+				garradores++;
+			if (WaitForSingleObject(sinalR, 0) == WAIT_OBJECT_0)
+				reiniciar = true;
+			if (GetAsyncKeyState(VK_F11) & 1)
+				Game_ScheduleInMainThread([] { Gravar(GARRADOR); });
+			if (GetAsyncKeyState(VK_F7) & 1)
+				garradores++;
 			if (GetAsyncKeyState(VK_F10) & 1)
 				motosserras++;
-			if (++espera >= 10 && (ganados > 0 || motosserras > 0 || verdugos > 0))
+			if (++espera >= 10 && (ganados > 0 || motosserras > 0 || verdugos > 0 || garradores > 0 || reiniciar))
 			{
 				espera = 0;
-				Game_ScheduleInMainThread(Processar);
+				Game_ScheduleInMainThread([] { Reiniciar(); Processar(); });
 			}
 		}
 	}
@@ -328,3 +422,5 @@ namespace live_spawn
 		Iniciar() { CloseHandle(CreateThread(nullptr, 0, Escutar, nullptr, 0, nullptr)); }
 	} iniciar;
 }
+
+void LiveDesenharNomes() { live_spawn::Desenhar(); }
